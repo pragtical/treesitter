@@ -290,4 +290,102 @@ test.describe("treesitter ffi", function()
 
     test.ok(#css_captures > 0, "injected css tree produced no captures on its row")
   end)
+
+  test.it("reads the interpreter from a shebang line", function()
+    local languages = require "plugins.treesitter.languages"
+    local cases = {
+      { "#!/bin/sh\n", "sh" },
+      { "#!/usr/bin/env bash\n", "bash" },
+      { "#! /usr/bin/python3.12\n", "python" },
+      { "#!/usr/bin/env -S node --no-warnings\n", "node" },
+      { "#!/usr/bin/env LANG=C php8.3\n", "php" },
+      { "#!/usr/bin/env\n", nil },
+      { "#!\n", nil },
+      { "echo hi\n", nil },
+    }
+    for _, case in ipairs(cases) do
+      test.equal(languages.shebangInterpreter(case[1]), case[2], case[1])
+    end
+  end)
+
+  test.it("finds language definitions from a shebang line", function()
+    local languages = require "plugins.treesitter.languages"
+    local fake_parser = "/tmp/treesitter-shebang-test/parser.so"
+    for name, pattern in pairs({
+      bash = "%.sh$",
+      javascript = "%.js$",
+    }) do
+      if not languages.defs[name] then
+        languages.addDef {
+          name = name,
+          files = { pattern },
+          path = "/tmp/treesitter-shebang-test",
+          soFile = fake_parser,
+        }
+      end
+    end
+    if not languages.defs.treesitter_test_queries_only then
+      languages.addDef {
+        name = "treesitter_test_queries_only",
+        files = {},
+        path = "/tmp/treesitter-shebang-test",
+      }
+    end
+
+    local function lang_of(line)
+      local def = languages.findDefByShebang(line)
+      return def and def.name or nil
+    end
+
+    test.equal(lang_of("#!/usr/bin/env bash\n"), "bash")
+    -- sh resolves through resolveLang, dash and node through the
+    -- interpreter table.
+    test.equal(lang_of("#!/bin/sh\n"), "bash")
+    test.equal(lang_of("#!/bin/dash\n"), "bash")
+    test.equal(lang_of("#!/usr/bin/env node\n"), "javascript")
+    test.equal(lang_of("#!/usr/bin/env cobol\n"), nil)
+    test.equal(lang_of("#!/usr/bin/env treesitter_test_queries_only\n"), nil)
+  end)
+
+  test.it("initializes extensionless scripts from their shebang", function()
+    test.skip_if(not ts.has_timeout, "runtime does not support parse timeouts: " .. ts.runtime)
+    test.skip_if(not USERDIR, "USERDIR is not available")
+
+    local lua_dir = join_path(USERDIR, "plugins", "treesitter_lua")
+    local so = PLATFORM == "Windows" and ".dll" or ".so"
+    test.skip_if(
+      not system.get_file_info(join_path(lua_dir, "parser" .. so)),
+      "treesitter_lua parser is not installed"
+    )
+
+    local languages = require "plugins.treesitter.languages"
+    local highlights = require "plugins.treesitter.highlights"
+
+    if not languages.defs.lua then
+      languages.addDef {
+        name = "lua",
+        files = { "%.lua$" },
+        path = lua_dir,
+        soFile = "parser{SOEXT}",
+        queryFiles = { highlights = "queries/highlights.scm" },
+      }
+    end
+
+    local lines = {
+      "#!/usr/bin/env luajit\n",
+      "local x = 1\n",
+    }
+    local doc = make_doc(lines, "/tmp/treesitter-shebang-script")
+    highlights.init(doc)
+    test.ok(doc.treesit, "shebang script was not recognized")
+    test.equal(doc.ts.root.def.name, "lua")
+
+    drive_parse(doc.ts.root, table.concat(lines))
+    test.equal(doc.ts.root.trees[1]:root_node():type(), "chunk")
+
+    -- The file name still wins over the shebang line.
+    local named = make_doc({ "#!/usr/bin/env bash\n" }, "/tmp/treesitter-shebang.lua")
+    highlights.init(named)
+    test.equal(named.ts.root.def.name, "lua")
+  end)
 end)
