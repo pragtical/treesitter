@@ -591,6 +591,7 @@ function M.init(doc)
 	if not doc.filename then return end
 
 	local langDef = languages.findDef(doc.abs_filename or doc.filename)
+		or languages.findDefByShebang(doc.lines[1])
 	if not langDef then return end
 
 	local tree = LanguageTree.new(doc, langDef)

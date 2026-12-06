@@ -198,6 +198,66 @@ function M.resolveLang(name)
 	return def and def.name or nil
 end
 
+-- Interpreters named on a #! line that resolveLang cannot map, because they
+-- are neither a language name, an alias, nor a registered file extension.
+local interpreterLangs = {
+	ash = 'bash',
+	dash = 'bash',
+	ksh = 'bash',
+	mksh = 'bash',
+	node = 'javascript',
+	nodejs = 'javascript',
+	bun = 'typescript',
+	deno = 'typescript',
+	['ts-node'] = 'typescript',
+	-- tsx is also the TSX grammar, but as an interpreter it runs TypeScript.
+	tsx = 'typescript',
+	luajit = 'lua',
+	pypy = 'python',
+}
+
+local function programName(commandPath)
+	return commandPath:match('([^/\\]+)$') or commandPath
+end
+
+-- Returns the interpreter a #! line runs, without directory or version, so
+-- `#!/usr/bin/env -S python3.12 -u` gives "python".
+function M.shebangInterpreter(line)
+	local commandLine = line and line:match('^#!%s*(.-)%s*$')
+	if not commandLine or commandLine == '' then return nil end
+
+	local words = {}
+	for word in commandLine:gmatch('%S+') do words[#words + 1] = word end
+
+	local program = programName(words[1])
+	if program == 'env' then
+		program = nil
+		for i = 2, #words do
+			-- Skip env's options and NAME=value assignments.
+			if not words[i]:find('^%-') and not words[i]:find('=') then
+				program = programName(words[i])
+				break
+			end
+		end
+	end
+	if not program then return nil end
+
+	return (program:gsub('[%d.%-]+$', ''))
+end
+
+function M.findDefByShebang(line)
+	local interpreter = M.shebangInterpreter(line)
+	if not interpreter then return nil end
+
+	local name = interpreterLangs[interpreter] or M.resolveLang(interpreter)
+	local def = name and M.defs[name]
+
+	-- Definitions without file patterns have no parser of their own; they
+	-- only lend queries to other languages through `inherits`.
+	if not def or not def.soFile then return nil end
+	return def
+end
+
 local queryRecents = {}
 
 command.add(nil, {
